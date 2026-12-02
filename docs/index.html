@@ -13024,10 +13024,23 @@ const tray=byId('tray'),trayWrap=byId('trayWrap');
 var chestIncoming={}; // packs out of a chest that are still in the air
 const shownCount=key=>Math.max(0,(save.packs[key]??0)-(chestIncoming[key]??0));
 const packCountLabel=()=>'×∞';
-function ownedPacks(){const keys=Object.keys(save.packs).filter(key=>save.packs[key]>0);return keys.includes('base:1')?['base:1',...keys.filter(k=>k!=='base:1')]:keys;}
+const packType = key => key.split(':')[0];
+const packNameOrder = new Intl.Collator('zh-Hans-CN-u-co-pinyin');
+function ownedPacks(){
+  const byType = new Map();
+  for(const [key,count] of Object.entries(save.packs)){
+    if(count <= 0) continue;
+    const type = packType(key), previous = byType.get(type);
+    if(!previous || packCards(key) > packCards(previous)) byType.set(type,key);
+  }
+  return [...byType.values()].sort((a,b) =>
+    Number(packType(b)==='base') - Number(packType(a)==='base') ||
+    packNameOrder.compare(packKind(a).name,packKind(b).name) || a.localeCompare(b)
+  );
+}
 const hasPack=()=>save.packs[save.currentPack]>0;
 function renderTray(){
-  const others=ownedPacks().filter(key=>key!==save.currentPack),wanted=new Set(others);
+  const others=ownedPacks().filter(key=>packType(key)!==packType(save.currentPack)),wanted=new Set(others);
   const existing=new Map([...tray.children].map(slot=>[slot.dataset.pack,slot]));
   let added=false;
   trayWrap.hidden=false;trayWrap.classList.toggle('tray-none',!others.length);
@@ -13077,7 +13090,7 @@ tray.addEventListener('click',event=>{
   // state changes now; the pictures follow when the flight lands
   save.currentPack=key;storeSave();
   if(pending){parkPending();storeSave();}
-  const reveal=()=>{stage.classList.remove('swapping');trayCanvas.style.visibility='';swapping=false;};
+  const reveal=()=>{stage.classList.remove('swapping');trayCanvas.style.visibility='';swapping=false;renderTray();};
   // the clicked slot becomes the outgoing pack, in place, so nothing else in the tray moves
   item.dataset.pack=old;trayCanvas.dataset.mini=old;
   item.querySelector('.tray-count').textContent=packCountLabel(old);
