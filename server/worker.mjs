@@ -46,15 +46,39 @@ function config(body){
   }
   return {announcement:body.announcement.trim(),maintenance:body.maintenance,weights};
 }
+const ADMIN_PAGE=GAME_ORIGIN+"/human-cards-unlimited/admin.html";
+async function signingKey(secret){
+  return crypto.subtle.importKey("raw",encoder.encode(secret),{name:"HMAC",hash:"SHA-256"},false,["sign","verify"]);
+}
+async function issueAdminToken(secret){
+  const payload="admin."+(now()+1800)+"."+random(16);
+  const mac=await crypto.subtle.sign("HMAC",await signingKey(secret),encoder.encode(payload));
+  return payload+"."+hex(mac);
+}
+async function validAdminToken(token,secret){
+  const match=/^(admin\.(\d{10})\.[0-9a-f]{32})\.([0-9a-f]{64})$/.exec(token);
+  if(!match||Number(match[2])<=now())return false;
+  const signature=Uint8Array.from(match[3].match(/../g),s=>parseInt(s,16));
+  return crypto.subtle.verify("HMAC",await signingKey(secret),signature,encoder.encode(match[1]));
+}
 async function handle(req,env){
   const url=new URL(req.url),path=url.pathname,db=env.DB;
-  if(req.method==="GET"&&["/","/account","/admin"].includes(path)){
-    return new Response(pages[path==="/admin"?"admin":"account"],{headers:{"Content-Type":"text/html; charset=utf-8","Cache-Control":"no-store","X-Frame-Options":"DENY","Content-Security-Policy":"default-src 'none'; script-src 'unsafe-inline'; style-src 'unsafe-inline'; connect-src 'self'; frame-ancestors 'none'; base-uri 'none'; form-action 'none'","Referrer-Policy":"no-referrer"}});
+  const pagesAdmin=req.headers.get("Origin")===GAME_ORIGIN&&path.startsWith("/api/admin/")&&path!=="/api/admin/session";
+  if(req.method==="OPTIONS"&&pagesAdmin)return new Response(null,{status:204});
+  if(req.method==="GET"&&path==="/admin")return Response.redirect(ADMIN_PAGE,302);
+  if(req.method==="GET"&&["/","/account","/admin/login"].includes(path)){
+    return new Response(pages[path==="/admin/login"?"admin":"account"],{headers:{"Content-Type":"text/html; charset=utf-8","Cache-Control":"no-store","X-Frame-Options":"DENY","Content-Security-Policy":"default-src 'none'; script-src 'unsafe-inline'; style-src 'unsafe-inline'; connect-src 'self'; frame-ancestors 'none'; base-uri 'none'; form-action 'none'","Referrer-Policy":"no-referrer"}});
   }
   if(path==="/api/config"&&req.method==="GET")return json(await settings(db),200,{"Access-Control-Allow-Origin":GAME_ORIGIN});
-  if(req.method!=="GET")requireValue(req.headers.get("Origin")===url.origin,403,"来源不匹配");
+  if(req.method!=="GET")requireValue(req.headers.get("Origin")===url.origin||pagesAdmin,403,"来源不匹配");
   if(path.startsWith("/api/admin/")){
-    if(!env.ADMIN_KEY||req.headers.get("Authorization")!=="Bearer "+env.ADMIN_KEY){await limit(db,req,"admin",15,600);throw new Issue(403,"管理员密钥无效");}
+    const token=(req.headers.get("Authorization")||"").replace(/^Bearer /,"");
+    const master=!!env.ADMIN_KEY&&!pagesAdmin&&req.headers.get("Authorization")==="Bearer "+env.ADMIN_KEY;
+    if(path==="/api/admin/session"&&req.method==="POST"&&master)return json({token:await issueAdminToken(env.ADMIN_KEY)});
+    if(!master&&!(env.ADMIN_KEY&&await validAdminToken(token,env.ADMIN_KEY))){
+      await limit(db,req,"admin",15,600);
+      throw new Issue(403,"请重新登录或检查管理员密钥");
+    }
     if(path==="/api/admin/config"&&req.method==="PUT"){
       const body=await readBody(req,16000),v=config(body);
       requireValue(Number.isSafeInteger(body.revision)&&body.revision>=0,400,"缺少配置版本");
@@ -114,4 +138,15 @@ async function handle(req,env){
   }
   throw new Issue(404,"找不到此接口");
 }
-export default {async fetch(req,env){try{return await handle(req,env);}catch(e){return json({error:e instanceof Issue?e.message:"服务暂时不可用"},e instanceof Issue?e.status:500);}}};
+export default {async fetch(req,env){
+  let response;
+  try{response=await handle(req,env);}catch(e){response=json({error:e instanceof Issue?e.message:"服务暂时不可用"},e instanceof Issue?e.status:500);}
+  const path=new URL(req.url).pathname;
+  if(req.headers.get("Origin")===GAME_ORIGIN&&path.startsWith("/api/admin/")&&path!=="/api/admin/session"){
+    response.headers.set("Access-Control-Allow-Origin",GAME_ORIGIN);
+    response.headers.set("Vary","Origin");
+    response.headers.set("Access-Control-Allow-Methods","GET, PUT, OPTIONS");
+    response.headers.set("Access-Control-Allow-Headers","Authorization, Content-Type");
+  }
+  return response;
+}};
